@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import logging
+
+from django.core.cache import cache
+from rest_framework import status
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+from rest_framework.views import APIView
+
+from . import services
+from .providers import ProviderError
+from .providers.geocoding import PhotonGeocoder, Place
+from .providers.routing import OsrmRouter
+from .providers.weather import OpenMeteoWeather
+from .serializers import PlanRequestSerializer
+
+log = logging.getLogger(__name__)
+
+GEOCODE_CACHE_S = 24 * 3600
+
+
+# Factories are module-level so tests can swap in fakes.
+def get_router():
+    return OsrmRouter()
+
+
+def get_weather():
+    return OpenMeteoWeather()
+
+
+def get_geocoder():
+    return PhotonGeocoder()
+
+
+def provider_error(exc: ProviderError) -> Response:
+    log.warning("provider error: %s", exc)
+    return Response(
+        {"error": exc.message, "service": exc.service}, status=status.HTTP_502_BAD_GATEWAY
+    )
+
+
+class PlanThrottle(AnonRateThrottle):
+    scope = "plan"
+
+
+class HealthView(APIView):
+    def get(self, request: Request) -> Response:
+        return Response({"status": "ok"})
+
+
+class GeocodeView(APIView):
+    def get(self, request: Request) -> Response:
+        query = (request.query_params.get("q") or "").strip()
+        if len(query) < 2:
+            return Response({"results": []})
+        key = f"geo1:{query.lower()[:100]}"
+        results = cache.get(key)
+        if results is None:
+            try:
+                places = get_geocoder().search(query)
+            except ProviderError as exc:
+                return provider_error(exc)
+            results = [{"label": p.label, "lat": p.lat, "lon": p.lon} for p in places]
+            cache.set(key, results, GEOCODE_CACHE_S)
+        return Response({"results": results})
+
+
+class PlanView(APIView):
+    throttle_classes = [PlanThrottle]
+
+    def post(self, request: Request) -> Response:
+        serializer = PlanRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        try:
+            origin = self._place(data["origin"])
+            destination = self._place(data["destination"])
+            result = services.plan_trip(
+                services.PlanRequest(
+                    origin=origin,
+                    destination=destination,
+                    departure=data["departure_at"],
+                    load_lb=data["load_lb"],
+                    interval_mi=int(data["interval_mi"]),
+                ),
+                router=get_router(),
+                weather=get_weather(),
+            )
+        except ProviderError as exc:
+            return provider_error(exc)
+        return Response(result)
+
+    @staticmethod
+    def _place(value: dict) -> Place:
+        if "query" in value:
+            return get_geocoder().first(value["query"])
+        return Place(label=value["label"], lon=value["lon"], lat=value["lat"])
+
+
+class HeatmapView(APIView):
+    def get(self, request: Request, corridor_id: str) -> Response:
+        try:
+            data = services.corridor_heatmap(corridor_id, weather=get_weather())
+        except services.CorridorNotFound:
+            return Response(
+                {"error": "This plan has expired. Plan the trip again."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except ProviderError as exc:
+            return provider_error(exc)
+        response = Response(data)
+        response["Cache-Control"] = "private, max-age=600"
+        return response
