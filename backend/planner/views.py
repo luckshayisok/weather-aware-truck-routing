@@ -35,9 +35,11 @@ def get_geocoder():
 
 
 def provider_error(exc: ProviderError) -> Response:
-    log.warning("provider error: %s", exc)
+    # The underlying exception (e.g. ConnectError and the host) goes to the
+    # logs; the user sees which service failed and what to do.
+    log.warning("provider error: %s (cause: %r)", exc, exc.__cause__)
     return Response(
-        {"error": exc.message, "service": exc.service}, status=status.HTTP_502_BAD_GATEWAY
+        {"error": str(exc), "service": exc.service}, status=status.HTTP_502_BAD_GATEWAY
     )
 
 

@@ -141,7 +141,7 @@ class TestPlan:
     def test_unknown_place_is_a_502_with_a_message(self, client, fakes):
         res = client.post("/api/plan", body(origin="nowhere"), format="json")
         assert res.status_code == 502
-        assert "nowhere" in res.json()["error"]
+        assert res.json()["error"] == "Place search: could not find 'nowhere'"
 
     @pytest.mark.parametrize(
         "overrides, field",

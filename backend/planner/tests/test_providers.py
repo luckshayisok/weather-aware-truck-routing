@@ -11,6 +11,11 @@ from planner.providers.weather import OpenMeteoWeather
 from planner.domain.sampling import RouteLine
 
 OM = "https://om.test"
+
+
+@pytest.fixture
+def no_retry_delay(monkeypatch):
+    monkeypatch.setattr("planner.providers.http.RETRY_DELAY_S", 0)
 OSRM = "https://osrm.test"
 PHOTON = "https://photon.test"
 
@@ -56,6 +61,30 @@ class TestOpenMeteo:
         weather.series_for([(-97.7, 30.3)])
         weather.series_for([(-97.7, 30.3)])
         assert route.call_count == 1
+
+    @respx.mock
+    def test_connection_failure_is_retried_once(self, no_retry_delay):
+        route = respx.get(f"{OM}/v1/forecast").mock(
+            side_effect=[httpx.ConnectError("boom"), httpx.Response(200, json=om_location())]
+        )
+        result = OpenMeteoWeather(base_url=OM, api_key="").series_for([(-97.7, 30.3)])
+        assert route.call_count == 2
+        assert (-97.7, 30.3) in result
+
+    @respx.mock
+    def test_repeated_connection_failure_names_the_service(self, no_retry_delay):
+        respx.get(f"{OM}/v1/forecast").mock(side_effect=httpx.ConnectError("boom"))
+        with pytest.raises(ProviderError, match="could not be reached") as info:
+            OpenMeteoWeather(base_url=OM, api_key="").series_for([(-97.7, 30.3)])
+        assert "Open-Meteo" in str(info.value)
+
+    @respx.mock
+    def test_gateway_error_is_retried(self, no_retry_delay):
+        route = respx.get(f"{OM}/v1/forecast").mock(
+            side_effect=[httpx.Response(503), httpx.Response(200, json=om_location())]
+        )
+        OpenMeteoWeather(base_url=OM, api_key="").series_for([(-97.7, 30.3)])
+        assert route.call_count == 2
 
     @respx.mock
     def test_rate_limit_becomes_provider_error(self):
