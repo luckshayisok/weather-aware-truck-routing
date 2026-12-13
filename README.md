@@ -16,7 +16,7 @@ Needs Python 3.11+ and Node 20+.
 cd backend
 python -m venv .venv
 .venv/Scripts/activate        # Windows; on macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 python manage.py runserver    # http://localhost:8000
 
 # 2. Web app with hot reload (terminal 2)
@@ -52,6 +52,33 @@ cd frontend && npm test            # truck position, timeline ribbon, heatmap de
    route's truck is at that moment. **Play** animates the whole 48 hours.
    The timeline's two strips show the worst weather anywhere in the corridor
    each hour, and the selected route's risk laid out by arrival time.
+
+## Deploy
+
+The repository builds into one Docker image: Node builds the React app, then
+a Python image serves it and the API with Gunicorn and WhiteNoise (files
+pre-compressed with Brotli and gzip, hashed assets cached for a year).
+
+**Render (free tier):** in the Render dashboard choose **New > Blueprint**,
+pick this repository and apply. `render.yaml` sets up the web service,
+generates `DJANGO_SECRET_KEY` and uses `/api/health` as the health check.
+Render's host name is added to the allowed hosts automatically.
+
+**Any other Docker host** (Fly.io, Railway, a VM):
+
+```bash
+docker build -t truck-routing .
+docker run -p 8000:8000 -e DJANGO_SECRET_KEY=<random> -e DJANGO_ALLOWED_HOSTS=<your host> truck-routing
+```
+
+The image runs with `DJANGO_DEBUG=false` and refuses to start without a
+secret key. Other settings are listed in `backend/.env.example`.
+
+Free Render services sleep after 15 minutes without traffic, so the first
+request after a pause takes about a minute.
+
+CI (GitHub Actions) runs both test suites, builds the image, starts it and
+checks that it serves the app and the API.
 
 ## API
 
@@ -195,3 +222,16 @@ The brief leaves some points open. These are the choices made, and why.
 - Forecasts are cached per 0.1° cell for an hour, routes for a day and
   place searches for a day. This keeps the app within the free tiers of the
   keyless services.
+
+## Limitations
+
+- OSRM's public server routes for cars. Truck restrictions (low bridges,
+  weight limits, hazmat) are not considered; a truck routing API such as
+  HERE or TomTom would drop in behind the same `Router` interface.
+- Hours-of-service rest breaks are not modelled, so ETAs on trips longer than
+  about 11 hours of driving are optimistic.
+- When OSRM returns fewer than three routes, the extra routes come from via
+  points and can be detours a dispatcher would not pick.
+- The public OSRM, Photon and Open-Meteo services are rate limited. Caching
+  keeps normal use well inside the limits, but a burst of new trips can hit
+  them; the app then shows the service's error.
