@@ -7,6 +7,11 @@ using wind, rain and snow thresholds plus load-weight rules.
 React + Django. No API keys needed: routing uses OSRM, place search uses
 Photon (OpenStreetMap) and weather uses Open-Meteo.
 
+**Live app:** https://weather-aware-truck-routing-g8gf.onrender.com
+
+It runs on Render's free plan, which sleeps after 15 minutes without
+visitors, so the first page load or plan can take up to a minute.
+
 ## Run it locally
 
 Needs Python 3.11+ and Node 20+.
