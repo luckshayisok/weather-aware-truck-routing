@@ -1,4 +1,6 @@
-import type { HeatmapResponse, PlanInput, PlanResponse, Place } from "./types";
+import { PlaceSearchError, findPlace } from "./places";
+import type { PlanInput, PlanResponse, Place } from "./types";
+import { WeatherError, type WeatherProgress, type WeatherRequest, fetchForecasts } from "./weather";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
 
@@ -63,16 +65,46 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function searchPlaces(query: string, signal?: AbortSignal): Promise<Place[]> {
-  return request<{ results: Place[] }>(`/api/geocode?q=${encodeURIComponent(query)}`, {
-    signal,
-  }).then((r) => r.results);
+export type PlanProgress =
+  | { stage: "places" }
+  | { stage: "routes" }
+  | { stage: "weather"; progress: WeatherProgress }
+  | { stage: "scoring" };
+
+async function resolvePlace(value: Place | string): Promise<Place> {
+  return typeof value === "string" ? findPlace(value) : value;
 }
 
-export function planTrip(input: PlanInput): Promise<PlanResponse> {
-  return request<PlanResponse>("/api/plan", { method: "POST", body: JSON.stringify(input) });
-}
+/** Plans a trip in three steps:
+ *  1. the server finds the routes and says which forecasts it needs,
+ *  2. the browser fetches those forecasts from Open-Meteo,
+ *  3. the server scores every checkpoint and the heatmap grid. */
+export async function planTrip(
+  input: PlanInput,
+  onProgress: (p: PlanProgress) => void = () => {},
+): Promise<PlanResponse> {
+  try {
+    let { origin, destination } = input;
+    if (typeof origin === "string" || typeof destination === "string") {
+      onProgress({ stage: "places" });
+      [origin, destination] = await Promise.all([resolvePlace(origin), resolvePlace(destination)]);
+    }
 
-export function fetchHeatmap(corridorId: string, signal?: AbortSignal): Promise<HeatmapResponse> {
-  return request<HeatmapResponse>(`/api/heatmap/${encodeURIComponent(corridorId)}`, { signal });
+    onProgress({ stage: "routes" });
+    const trip = await request<{ trip_id: string; weather: WeatherRequest }>("/api/trips", {
+      method: "POST",
+      body: JSON.stringify({ ...input, origin, destination }),
+    });
+
+    const forecasts = await fetchForecasts(trip.weather, (progress) => onProgress({ stage: "weather", progress }));
+
+    onProgress({ stage: "scoring" });
+    return await request<PlanResponse>(`/api/trips/${encodeURIComponent(trip.trip_id)}/assess`, {
+      method: "POST",
+      body: JSON.stringify({ forecasts }),
+    });
+  } catch (err) {
+    if (err instanceof PlaceSearchError || err instanceof WeatherError) throw new ApiError(0, err.message);
+    throw err;
+  }
 }

@@ -26,6 +26,16 @@ FORECAST_DAYS = 10
 HOURLY_VARS = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall"
 CACHE_VERSION = "wx1"
 
+# Query parameters shared by the server's requests and the browser's (the web
+# app fetches forecasts itself; see services.weather_request).
+FORECAST_REQUEST = {
+    "hourly": HOURLY_VARS,
+    "wind_speed_unit": "mph",
+    "precipitation_unit": "inch",
+    "timezone": "GMT",
+    "timeformat": "unixtime",
+}
+
 
 def snap(point: LonLat) -> LonLat:
     return (round(point[0], 1), round(point[1], 1))
@@ -72,11 +82,7 @@ class OpenMeteoWeather:
         params = {
             "latitude": ",".join(f"{lat:.1f}" for _, lat in cells),
             "longitude": ",".join(f"{lon:.1f}" for lon, _ in cells),
-            "hourly": HOURLY_VARS,
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
-            "timezone": "GMT",
-            "timeformat": "unixtime",
+            **FORECAST_REQUEST,
             "forecast_days": FORECAST_DAYS,
         }
         if self.api_key:

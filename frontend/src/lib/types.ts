@@ -79,6 +79,7 @@ export interface PlanResponse {
     warning: string | null;
   };
   corridor: { id: string; cells: number; step_deg: number };
+  heatmap: HeatmapResponse;
 }
 
 export type HeatmapVariable = "overall" | "wind" | "rain" | "snow";

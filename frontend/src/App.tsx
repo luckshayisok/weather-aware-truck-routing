@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckpointTable } from "./components/CheckpointTable";
 import { Legend } from "./components/Legend";
@@ -6,11 +6,29 @@ import { type MapFocus, MapView } from "./components/MapView";
 import { RouteList } from "./components/RouteList";
 import { Timeline } from "./components/Timeline";
 import { TripForm } from "./components/TripForm";
-import { ApiError, fetchHeatmap, planTrip } from "./lib/api";
+import { ApiError, type PlanProgress, planTrip } from "./lib/api";
 import type { HeatmapVariable, PlanInput } from "./lib/types";
 
 const TIMELINE_HEIGHT = 150;
 const NO_ERRORS: Record<string, string> = {};
+
+function progressText(p: PlanProgress | null): string {
+  switch (p?.stage) {
+    case "places":
+      return "Looking up the places…";
+    case "weather":
+      if (p.progress.kind === "waiting") {
+        return `The weather service allows a set number of lookups a minute. Continuing in ${p.progress.seconds} s…`;
+      }
+      return p.progress.total === 0
+        ? "Reading the forecast…"
+        : `Reading the forecast for ${p.progress.total} points along the routes (${p.progress.done} done)…`;
+    case "scoring":
+      return "Scoring every checkpoint and ranking the routes…";
+    default:
+      return "Finding three routes…";
+  }
+}
 
 export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -21,15 +39,12 @@ export function App() {
   const [focus, setFocus] = useState<MapFocus | null>(null);
   const panelRef = useRef<HTMLElement>(null);
 
-  const planning = useMutation({ mutationFn: planTrip });
-  const plan = planning.data ?? null;
-
-  const heatmap = useQuery({
-    queryKey: ["heatmap", plan?.corridor.id],
-    queryFn: ({ signal }) => fetchHeatmap(plan!.corridor.id, signal),
-    enabled: Boolean(plan),
-    staleTime: 10 * 60_000,
+  const [progress, setProgress] = useState<PlanProgress | null>(null);
+  const planning = useMutation({
+    mutationFn: (input: PlanInput) => planTrip(input, setProgress),
+    onSettled: () => setProgress(null),
   });
+  const plan = planning.data ?? null;
 
   // A new plan starts on the recommended route at departure time.
   useEffect(() => {
@@ -70,9 +85,7 @@ export function App() {
         {planning.isPending && (
           <div className="status" role="status">
             <span className="spinner" aria-hidden="true" />
-            <p>
-              Finding three routes and reading the forecast at every checkpoint. This usually takes 5 to 10 seconds.
-            </p>
+            <p>{progressText(progress)}</p>
           </div>
         )}
         {planning.isError && !planning.isPending && (
@@ -94,7 +107,7 @@ export function App() {
           plan={plan}
           selectedId={selectedId}
           onSelect={setSelectedId}
-          heatmap={heatmap.data}
+          heatmap={plan?.heatmap}
           variable={variable}
           hour={hour}
           showHeatmap={showHeatmap}
@@ -106,10 +119,7 @@ export function App() {
           <Timeline
             departureAt={plan.plan.departure_at}
             route={selected}
-            heatmap={heatmap.data}
-            heatmapStatus={heatmap.status}
-            heatmapError={heatmap.error instanceof ApiError ? heatmap.error.message : null}
-            onRetryHeatmap={() => void heatmap.refetch()}
+            heatmap={plan.heatmap}
             hour={hour}
             onHour={setHour}
             playing={playing}

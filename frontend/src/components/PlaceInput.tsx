@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
-import { searchPlaces } from "../lib/api";
+import { searchPlaces } from "../lib/places";
 import type { Place } from "../lib/types";
 
 export interface PlaceValue {
@@ -37,7 +37,7 @@ export function PlaceInput({ label, value, onChange, placeholder, error, autoFoc
   const query = useDebounced(value.text.trim(), 250);
   const searching = open && value.place === null && query.length >= 3;
 
-  const { data: results = [], isFetching } = useQuery({
+  const { data: results = [], isFetching, isError } = useQuery({
     queryKey: ["geocode", query.toLowerCase()],
     queryFn: ({ signal }) => searchPlaces(query, signal),
     enabled: searching,
@@ -119,10 +119,12 @@ export function PlaceInput({ label, value, onChange, placeholder, error, autoFoc
           </li>
         ))}
       </ul>
-      {error && (
+      {error ? (
         <p className="field__error" id={`${id}-error`}>
           {error}
         </p>
+      ) : (
+        searching && isError && <p className="field__hint">Suggestions are unavailable right now; you can still type a place.</p>
       )}
     </div>
   );

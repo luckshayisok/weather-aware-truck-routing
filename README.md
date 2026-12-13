@@ -32,8 +32,8 @@ To run it the way it is deployed, as one server: `npm run build` in
 Tests:
 
 ```bash
-cd backend && python -m pytest     # 110 tests: risk rules, ranking, sampling, API
-cd frontend && npm test            # truck position, timeline ribbon, heatmap decoding
+cd backend && python -m pytest     # 121 tests: risk rules, ranking, sampling, API
+cd frontend && npm test            # 16 tests: truck position, timeline, heatmap, forecast fetching
 ```
 
 ## Using the app
@@ -84,10 +84,16 @@ checks that it serves the app and the API.
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/api/geocode?q=dallas` | Place suggestions for the search boxes |
-| `POST` | `/api/plan` | Plans the trip: 3 routes, checkpoints, risk, recommendation |
-| `GET` | `/api/heatmap/{corridor_id}` | Risk for the trip corridor, hour 0 to 48 after departure |
+| `POST` | `/api/trips` | Step 1: 3 routes, checkpoints with ETAs, heatmap grid; returns the forecast cells and hours to fetch |
+| `POST` | `/api/trips/{id}/assess` | Step 2: scores the trip with the forecasts the client fetched; returns the plan and the heatmap |
+| `POST` | `/api/plan` | Both steps in one call, with the server fetching the forecasts |
+| `GET` | `/api/heatmap/{id}` | Heatmap for a trip from `/api/plan` (server fetches the grid's forecasts) |
+| `GET` | `/api/geocode?q=dallas` | Place suggestions (server-side Photon) |
 | `GET` | `/api/health` | Health check |
+
+The web app uses `/api/trips` and `assess`; `/api/plan`, `/api/heatmap` and
+`/api/geocode` do the same work entirely on the server, for API clients and
+for hosts whose outbound requests are not rate limited.
 
 Example request:
 
@@ -104,18 +110,23 @@ POST /api/plan
 
 `origin` and `destination` take either text (geocoded on the server) or a
 `{label, lat, lon}` object from the autocomplete. `interval_mi` is 10, 25 or 50.
+The `assess` body is `{"forecasts": [{"lon", "lat", "hourly"}]}`, where
+`hourly` is Open-Meteo's own hourly block, passed through unchanged.
 
 ## How it works
 
 ```
-POST /api/plan
-  -> geocode origin/destination            (Photon)
-  -> 3 distinct routes                      (OSRM + via-point fallback)
-  -> checkpoint every N miles, with ETA     (from per-segment road speeds)
-  -> forecast at each checkpoint's ETA      (Open-Meteo, batched + cached)
-  -> risk level per checkpoint              (brief's thresholds + load rules)
-  -> miles per level, ranking, reasons
-  -> corridor grid stored for the heatmap
+browser   place search for typed text           (Photon)
+server    POST /api/trips
+            -> 3 distinct routes                 (OSRM + via-point fallback)
+            -> checkpoint every N miles, with ETA (from per-segment road speeds)
+            -> heatmap grid around the routes
+            <- forecast cells and hours needed
+browser   forecasts for those cells and hours    (Open-Meteo, 100 per request)
+server    POST /api/trips/{id}/assess
+            -> weather at each checkpoint's ETA, risk level (brief's thresholds + load rules)
+            -> miles per level, ranking, reasons
+            -> heatmap levels for hours 0-48
 ```
 
 Code layout:
@@ -129,14 +140,16 @@ backend/planner/
     recommend.py   per-route summary and ranking
     corridor.py    heatmap grid around the routes
   providers/     OSRM, Photon, Open-Meteo clients
-  services.py    plan_trip / corridor_heatmap use cases
+  services.py    prepare_trip / assess_trip / corridor_levels use cases
   views.py       thin DRF views
 
 frontend/src/
   lib/           pure helpers, unit-tested
     truck.ts       truck position at any time, checkpoint stretches, timeline ribbon
     heatmap.ts     decoding the heatmap level strings, cell squares
-    api.ts         fetch wrapper with readable error messages
+    api.ts         the three-step plan flow, readable error messages
+    weather.ts     Open-Meteo requests: batching, caching, waiting out rate limits
+    places.ts      Photon place search
   components/
     TripForm.tsx   form, place autocomplete, client-side validation
     RouteList.tsx  recommendation, reasons and route comparison
@@ -200,7 +213,7 @@ The brief leaves some points open. These are the choices made, and why.
 
 **Heatmap**
 - The corridor is a grid of points within 40 km of any route, spaced so the
-  grid has around 450 points. Grid spacing is a multiple of 0.1°, matching the
+  grid has around 300 points. Grid spacing is a multiple of 0.1°, matching the
   weather cache, so heatmap cells and checkpoints share forecasts.
 - Levels for all 49 hours are worked out on the server and sent as one
   character per cell per hour, so moving the slider never calls the API.
@@ -208,8 +221,8 @@ The brief leaves some points open. These are the choices made, and why.
   cell's colour through MapLibre feature-state, and only when the whole hour
   changes, so scrubbing and playback stay smooth. The truck marker moves every
   frame by interpolating along the route's timed path.
-- The heatmap loads in a second request after the routes, so results appear
-  first and the corridor forecast follows a few seconds later.
+- The plan and the heatmap arrive in the same response, so the map, the
+  route cards and the timeline appear together.
 
 **Interface**
 - Times show in the viewer's own time zone; the departure field says which.
@@ -217,6 +230,21 @@ The brief leaves some points open. These are the choices made, and why.
   level.
 - Colours step from green to plum and darken at each level, so the order
   still reads for colour-blind users. Every colour also has a text label.
+
+**Where forecasts are fetched**
+- Open-Meteo's free tier allows 600 locations a minute per IP address. A
+  free cloud host shares its outbound IP with many other apps, so its quota
+  is often used up already (the first deploy got "rate limit reached" on
+  every plan), and Photon refuses some cloud IPs outright.
+- So the browser fetches place suggestions and forecasts itself, with each
+  visitor's own quota, and the server does everything else: routes,
+  checkpoints, ETAs, scoring, ranking and the heatmap. The server tells the
+  browser exactly which cells and hours to fetch, and reads the replies with
+  the same parser it uses for its own requests.
+- A plan costs about 200-400 locations: the heatmap grid is kept near 300
+  points and only the hours from departure to arrival (or 48 h) are
+  requested. If the minute's quota does run out, the app says so, waits for
+  the reset and carries on.
 
 **Caching**
 - Forecasts are cached per 0.1° cell for an hour, routes for a day and
@@ -232,6 +260,6 @@ The brief leaves some points open. These are the choices made, and why.
   about 11 hours of driving are optimistic.
 - When OSRM returns fewer than three routes, the extra routes come from via
   points and can be detours a dispatcher would not pick.
-- The public OSRM, Photon and Open-Meteo services are rate limited. Caching
-  keeps normal use well inside the limits, but a burst of new trips can hit
-  them; the app then shows the service's error.
+- The public OSRM, Photon and Open-Meteo services are rate limited. Planning
+  many new trips within a minute makes the app pause until Open-Meteo's
+  quota resets.

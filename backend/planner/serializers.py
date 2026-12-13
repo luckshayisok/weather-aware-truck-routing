@@ -8,6 +8,9 @@ from rest_framework import serializers
 
 INTERVAL_CHOICES = (10, 25, 50)
 MAX_LOAD_LB = 200_000
+MAX_FORECAST_LOCATIONS = 5_000
+MAX_FORECAST_HOURS = 24 * 16
+FORECAST_VARS = ("wind_speed_10m", "wind_gusts_10m", "rain", "showers", "snowfall")
 
 
 class PlaceField(serializers.Field):
@@ -68,3 +71,41 @@ class PlanRequestSerializer(serializers.Serializer):
         if "lat" in o and "lat" in d and abs(o["lat"] - d["lat"]) < 1e-4 and abs(o["lon"] - d["lon"]) < 1e-4:
             raise serializers.ValidationError("Origin and destination are the same place.")
         return attrs
+
+
+def _is_number_list(values, length: int) -> bool:
+    return (
+        isinstance(values, list)
+        and len(values) == length
+        and all(v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)) for v in values)
+    )
+
+
+class ForecastsSerializer(serializers.Serializer):
+    """Forecasts the browser fetched from Open-Meteo for a trip's cells.
+
+    Each item is {"lon", "lat", "hourly"} where hourly is Open-Meteo's own
+    hourly block (unixtime, mph, inch) passed through unchanged, so the server
+    reads it with the same parser it uses for its own requests."""
+
+    forecasts = serializers.ListField(
+        child=serializers.DictField(), max_length=MAX_FORECAST_LOCATIONS
+    )
+
+    def validate_forecasts(self, items):
+        for i, item in enumerate(items):
+            try:
+                lon, lat = float(item["lon"]), float(item["lat"])
+                hourly = item["hourly"]
+                times = hourly["time"]
+            except (KeyError, TypeError, ValueError):
+                raise serializers.ValidationError(f"Item {i}: needs lon, lat and hourly.time.")
+            if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+                raise serializers.ValidationError(f"Item {i}: coordinates out of range.")
+            n = len(times) if isinstance(times, list) else 0
+            if not 1 <= n <= MAX_FORECAST_HOURS or not _is_number_list(times, n):
+                raise serializers.ValidationError(f"Item {i}: hourly.time must list 1 to {MAX_FORECAST_HOURS} hours.")
+            for var in FORECAST_VARS:
+                if not _is_number_list(hourly.get(var), n):
+                    raise serializers.ValidationError(f"Item {i}: hourly.{var} must have {n} numbers.")
+        return items

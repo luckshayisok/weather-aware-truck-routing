@@ -192,3 +192,89 @@ class TestGeocode:
         first = client.get("/api/geocode?q=Dallas").json()
         monkeypatch.setattr(views, "get_geocoder", lambda: pytest.fail("should use cache"))
         assert client.get("/api/geocode?q=dallas").json() == first
+
+
+def open_meteo_items(weather, points):
+    """What the browser would post: Open-Meteo hourly blocks per cell."""
+    items = []
+    for (lon, lat), series in weather.series_for([tuple(p) for p in points]).items():
+        n = len(series.wind_mph)
+        items.append(
+            {
+                "lon": lon,
+                "lat": lat,
+                "hourly": {
+                    "time": [series.t0 + i * 3600 for i in range(n)],
+                    "wind_speed_10m": series.wind_mph,
+                    "wind_gusts_10m": series.gust_mph,
+                    "rain": series.rain_in,
+                    "showers": [0.0] * n,
+                    "snowfall": series.snow_in,
+                },
+            }
+        )
+    return items
+
+
+class TestBrowserForecastFlow:
+    """POST /api/trips, the browser fetches forecasts, POST .../assess."""
+
+    def test_trip_lists_cells_and_a_window_covering_the_trip(self, client, fakes):
+        res = client.post("/api/trips", body(), format="json")
+        assert res.status_code == 200
+        weather = res.json()["weather"]
+        points = {tuple(p) for p in weather["points"]}
+        assert len(points) == len(weather["points"])  # no duplicates
+        assert all(round(lon, 1) == lon and round(lat, 1) == lat for lon, lat in points)
+        params = weather["params"]
+        assert params["wind_speed_unit"] == "mph" and params["timeformat"] == "unixtime"
+        start = datetime.strptime(params["start_hour"], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        end = datetime.strptime(params["end_hour"], "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        departure = datetime.fromisoformat(body()["departure_at"])
+        assert start <= departure - timedelta(minutes=59)
+        assert end >= departure + timedelta(hours=48)
+        assert fakes.calls == 0  # the server fetched no weather
+
+    def test_assess_matches_server_side_planning(self, client, fakes):
+        trip = client.post("/api/trips", body(), format="json").json()
+        items = open_meteo_items(fakes, trip["weather"]["points"])
+        res = client.post(f"/api/trips/{trip['trip_id']}/assess", {"forecasts": items}, format="json")
+        assert res.status_code == 200
+        data = res.json()
+        server = client.post("/api/plan", body(), format="json").json()
+        assert data["recommendation"] == server["recommendation"]
+        assert data["recommendation"]["route_id"] != "A"  # A is fastest but in the storm
+        heatmap = data["heatmap"]
+        assert len(heatmap["hours"]) == 49
+        assert len(heatmap["levels"]["overall"]) == 49 * len(heatmap["cells"])
+        assert "-" not in heatmap["levels"]["overall"]
+
+    def test_missing_forecasts_count_as_unassessed(self, client, fakes):
+        trip = client.post("/api/trips", body(), format="json").json()
+        res = client.post(f"/api/trips/{trip['trip_id']}/assess", {"forecasts": []}, format="json")
+        assert res.status_code == 200
+        route = res.json()["routes"][0]
+        assert route["summary"]["unassessed_miles"] == pytest.approx(route["distance_mi"], abs=0.2)
+        assert set(res.json()["heatmap"]["levels"]["overall"]) == {"-"}
+
+    @pytest.mark.parametrize(
+        "item",
+        [
+            {"lon": -100, "lat": 35},
+            {"lon": -100, "lat": 95, "hourly": {"time": [0]}},
+            {"lon": -100, "lat": 35, "hourly": {"time": [0, 3600], "wind_speed_10m": [1.0],
+                                                "wind_gusts_10m": [1, 1], "rain": [0, 0],
+                                                "showers": [0, 0], "snowfall": [0, 0]}},
+            {"lon": -100, "lat": 35, "hourly": {"time": [0], "wind_speed_10m": ["x"],
+                                                "wind_gusts_10m": [1], "rain": [0],
+                                                "showers": [0], "snowfall": [0]}},
+        ],
+    )
+    def test_malformed_forecasts_are_rejected(self, client, fakes, item):
+        trip = client.post("/api/trips", body(), format="json").json()
+        res = client.post(f"/api/trips/{trip['trip_id']}/assess", {"forecasts": [item]}, format="json")
+        assert res.status_code == 400
+
+    def test_unknown_trip_is_404(self, client, fakes):
+        res = client.post("/api/trips/nope/assess", {"forecasts": []}, format="json")
+        assert res.status_code == 404

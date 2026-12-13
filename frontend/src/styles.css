@@ -1162,14 +1162,6 @@ input {
   background: linear-gradient(90deg, #3a9e6e 60%, #ef8622 60%);
 }
 
-.timeline__legend .loading {
-  color: var(--blue);
-}
-
-.timeline__legend .error {
-  color: var(--red);
-}
-
 .maplibregl-ctrl-bottom-left,
 .maplibregl-ctrl-bottom-right {
   z-index: 1;

@@ -18,10 +18,7 @@ const PLAY_SPEED = 3;
 interface Props {
   departureAt: string;
   route: RouteOption | undefined;
-  heatmap: HeatmapResponse | undefined;
-  heatmapStatus: "pending" | "error" | "success";
-  heatmapError: string | null;
-  onRetryHeatmap: () => void;
+  heatmap: HeatmapResponse;
   hour: number;
   onHour: (hour: number) => void;
   playing: boolean;
@@ -56,13 +53,13 @@ function usePlayback(playing: boolean, hour: number, onHour: (h: number) => void
 }
 
 export const Timeline = memo(function Timeline(props: Props) {
-  const { departureAt, route, heatmap, heatmapStatus, hour, onHour, playing, onPlaying, variable } = props;
+  const { departureAt, route, heatmap, hour, onHour, playing, onPlaying, variable } = props;
   usePlayback(playing, hour, onHour, onPlaying);
 
   const departure = new Date(departureAt).getTime();
   const now = departure + hour * 3600_000;
   const ribbon = useMemo(() => (route ? riskRibbon(route.checkpoints, route.path, HEATMAP_HOURS) : []), [route]);
-  const worst = useMemo(() => (heatmap ? worstByHour(heatmap, variable) : null), [heatmap, variable]);
+  const worst = useMemo(() => worstByHour(heatmap, variable), [heatmap, variable]);
   const arrivalFrac = route ? Math.min(1, route.duration_s / 3600 / HEATMAP_HOURS) : null;
 
   const pos = route ? truckAt(route.path, hour * 3600) : null;
@@ -128,9 +125,9 @@ export const Timeline = memo(function Timeline(props: Props) {
       <div className="track">
         {/* Worst level anywhere in the corridor, hour by hour. */}
         <div className="track__strip track__strip--corridor" aria-hidden="true">
-          {worst
-            ? worst.slice(0, HEATMAP_HOURS).map((level, h) => <span key={h} style={{ background: levelColor(level) }} />)
-            : null}
+          {worst.slice(0, HEATMAP_HOURS).map((level, h) => (
+            <span key={h} style={{ background: levelColor(level) }} />
+          ))}
         </div>
         {/* What the selected truck drives through, laid out by time. */}
         <div className="track__strip track__strip--route" aria-hidden="true">
@@ -174,15 +171,6 @@ export const Timeline = memo(function Timeline(props: Props) {
         <span>
           <i className="swatch swatch--route" /> Route {route?.id} by when the truck gets there
         </span>
-        {heatmapStatus === "pending" && <span className="loading">Loading 48-hour corridor forecast…</span>}
-        {heatmapStatus === "error" && (
-          <span className="error">
-            {props.heatmapError ?? "The corridor forecast didn't load."}{" "}
-            <button type="button" className="link" onClick={props.onRetryHeatmap}>
-              Try again
-            </button>
-          </span>
-        )}
       </div>
     </section>
   );

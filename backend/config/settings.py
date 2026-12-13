@@ -86,6 +86,9 @@ else:
         }
     }
 
+# The browser posts a trip's forecasts back for scoring (typically under 1 MB).
+DATA_UPLOAD_MAX_MEMORY_SIZE = 8 * 1024 * 1024
+
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_TZ = True
