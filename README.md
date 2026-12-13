@@ -7,18 +7,51 @@ using wind, rain and snow thresholds plus load-weight rules.
 React + Django. No API keys needed: routing uses OSRM, place search uses
 Photon (OpenStreetMap) and weather uses Open-Meteo.
 
-> Status: backend complete (phase 1). Frontend (map, heatmap, slider) is phase 2.
+## Run it locally
 
-## Run the backend
+Needs Python 3.11+ and Node 20+.
 
 ```bash
+# 1. API (terminal 1)
 cd backend
 python -m venv .venv
 .venv/Scripts/activate        # Windows; on macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 python manage.py runserver    # http://localhost:8000
-python -m pytest              # 110 tests
+
+# 2. Web app with hot reload (terminal 2)
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173, proxies /api to :8000
 ```
+
+To run it the way it is deployed, as one server: `npm run build` in
+`frontend/`, then open http://localhost:8000. Django serves the built app at
+`/` and the API under `/api/`.
+
+Tests:
+
+```bash
+cd backend && python -m pytest     # 110 tests: risk rules, ranking, sampling, API
+cd frontend && npm test            # truck position, timeline ribbon, heatmap decoding
+```
+
+## Using the app
+
+1. Enter a start and destination (or pick an example trip), the departure
+   time, the load weight and how often to check the weather.
+2. **Plan routes** returns three routes, best first, with the reason the top
+   one wins and the miles each route spends at each risk level.
+3. The map colours every stretch of road by the risk at the time the truck
+   gets there. Hover or tap a checkpoint dot for its forecast; click a route
+   or its shield to select it. The table lists every checkpoint; clicking a
+   row flies the map to it.
+4. The timeline under the map scrubs from departure to 48 hours later. The
+   heatmap shows the risk across the corridor at that hour (all weather, or
+   wind, rain or snow alone), and the truck marker shows where the selected
+   route's truck is at that moment. **Play** animates the whole 48 hours.
+   The timeline's two strips show the worst weather anywhere in the corridor
+   each hour, and the selected route's risk laid out by arrival time.
 
 ## API
 
@@ -71,7 +104,21 @@ backend/planner/
   providers/     OSRM, Photon, Open-Meteo clients
   services.py    plan_trip / corridor_heatmap use cases
   views.py       thin DRF views
+
+frontend/src/
+  lib/           pure helpers, unit-tested
+    truck.ts       truck position at any time, checkpoint stretches, timeline ribbon
+    heatmap.ts     decoding the heatmap level strings, cell squares
+    api.ts         fetch wrapper with readable error messages
+  components/
+    TripForm.tsx   form, place autocomplete, client-side validation
+    RouteList.tsx  recommendation, reasons and route comparison
+    MapView.tsx    MapLibre map: risk-coloured routes, checkpoints, heatmap, truck
+    Timeline.tsx   0-48 h slider, playback, corridor and route strips
 ```
+
+**Frontend.** React + TypeScript (Vite), MapLibre GL for the map and TanStack
+Query for server state. The basemap is CARTO Positron, which needs no key.
 
 ## Decisions and assumptions
 
@@ -130,6 +177,19 @@ The brief leaves some points open. These are the choices made, and why.
   weather cache, so heatmap cells and checkpoints share forecasts.
 - Levels for all 49 hours are worked out on the server and sent as one
   character per cell per hour, so moving the slider never calls the API.
+- The map uploads the grid geometry once. Moving the slider only changes each
+  cell's colour through MapLibre feature-state, and only when the whole hour
+  changes, so scrubbing and playback stay smooth. The truck marker moves every
+  frame by interpolating along the route's timed path.
+- The heatmap loads in a second request after the routes, so results appear
+  first and the corridor forecast follows a few seconds later.
+
+**Interface**
+- Times show in the viewer's own time zone; the departure field says which.
+- The checkpoint table marks in bold the reading that set each checkpoint's
+  level.
+- Colours step from green to plum and darken at each level, so the order
+  still reads for colour-blind users. Every colour also has a text label.
 
 **Caching**
 - Forecasts are cached per 0.1° cell for an hour, routes for a day and
