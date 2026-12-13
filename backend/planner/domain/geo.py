@@ -53,18 +53,35 @@ def _perpendicular_distance_deg(p: LonLat, a: LonLat, b: LonLat) -> float:
 def simplify_indices(points: Sequence[LonLat], tolerance_deg: float) -> list[int]:
     """Ramer-Douglas-Peucker; returns the indices of the points to keep.
 
-    Iterative (no recursion limit problems on long routes)."""
+    Iterative (no recursion limit problems on long routes). The inner loop is
+    _perpendicular_distance_deg inlined, with the per-segment terms hoisted:
+    this runs over every point of every route on each plan."""
     n = len(points)
     if n <= 2:
         return list(range(n))
     keep = [False] * n
     keep[0] = keep[-1] = True
     stack = [(0, n - 1)]
+    hypot = math.hypot
     while stack:
         start, end = stack.pop()
+        if end - start < 2:
+            continue
+        a, b = points[start], points[end]
+        scale = math.cos(math.radians((a[1] + b[1]) / 2))
+        ax, ay = a[0] * scale, a[1]
+        dx, dy = b[0] * scale - ax, b[1] - ay
+        denom = dx * dx + dy * dy
         max_dist, index = 0.0, -1
         for i in range(start + 1, end):
-            d = _perpendicular_distance_deg(points[i], points[start], points[end])
+            p = points[i]
+            px, py = p[0] * scale - ax, p[1] - ay
+            if denom == 0:
+                d = hypot(px, py)
+            else:
+                t = (px * dx + py * dy) / denom
+                t = 0.0 if t < 0 else 1.0 if t > 1 else t
+                d = hypot(px - t * dx, py - t * dy)
             if d > max_dist:
                 max_dist, index = d, i
         if index != -1 and max_dist > tolerance_deg:

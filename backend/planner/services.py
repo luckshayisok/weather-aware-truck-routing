@@ -17,6 +17,7 @@ Providers are passed in, so tests can use fakes.
 
 from __future__ import annotations
 
+import bisect
 import uuid
 from dataclasses import dataclass
 import math
@@ -39,7 +40,7 @@ DISPLAY_TOLERANCE_DEG = 0.0008  # ~90 m: invisible at trip zoom, ~10x fewer poin
 HEATMAP_HOURS = 48
 HOUR_S = 3600
 TRIP_TTL_S = 2 * 3600
-TRIP_CACHE_PREFIX = "trip1"
+TRIP_CACHE_PREFIX = "trip2"
 MISSING = "-"
 # Open-Meteo bills each location as one call (600 per minute per IP on the
 # free tier), so the heatmap grid is kept to a few hundred points.
@@ -65,6 +66,7 @@ class Trip:
     checkpoints: list[list[Checkpoint]]
     cells: list[LonLat]  # heatmap grid points
     step_deg: float
+    display: list[list[int]]  # per route: indices of the points kept for drawing
 
     @property
     def departure_epoch(self) -> float:
@@ -133,11 +135,10 @@ def _checkpoint_json(cp: Checkpoint, eta: float, weather, assessment: Assessment
     return data
 
 
-def _display_path(route: RouteLine) -> list[list[float]]:
+def _display_path(route: RouteLine, keep: list[int]) -> list[list[float]]:
     """Simplified line for drawing: [lon, lat, mile, elapsed_s] per point.
 
     The frontend also uses mile/elapsed to place the truck at a given time."""
-    keep = simplify_indices(route.points, DISPLAY_TOLERANCE_DEG)
     return [
         [
             round(route.points[i][0], 5),
@@ -149,8 +150,12 @@ def _display_path(route: RouteLine) -> list[list[float]]:
     ]
 
 
-def _colored_segments(route: RouteLine, checkpoints: list[Checkpoint], levels: list[Level | None]):
-    """Route split into runs of equal risk level, for drawing colored lines."""
+def _colored_segments(
+    route: RouteLine, keep: list[int], checkpoints: list[Checkpoint], levels: list[Level | None]
+):
+    """Route split into runs of equal risk level, for drawing colored lines.
+
+    Each run is the simplified line between its exact start and end points."""
     runs: list[tuple[Level | None, float, float]] = []
     for cp, level in zip(checkpoints, levels):
         if runs and runs[-1][0] == level:
@@ -159,14 +164,16 @@ def _colored_segments(route: RouteLine, checkpoints: list[Checkpoint], levels: l
             runs.append((level, cp.covers_from_m, cp.covers_to_m))
     out = []
     for level, start, end in runs:
-        points = route.slice(start, end)
-        keep = simplify_indices(points, DISPLAY_TOLERANCE_DEG)
+        (start_pt, _), (end_pt, _) = route.locate(start), route.locate(end)
+        lo = bisect.bisect_right(keep, bisect.bisect_right(route.cum_dist_m, start) - 1)
+        hi = bisect.bisect_left(keep, bisect.bisect_left(route.cum_dist_m, end))
+        points = [start_pt, *(route.points[i] for i in keep[lo:hi]), end_pt]
         out.append(
             {
                 "level": None if level is None else int(level),
                 "from_mi": _miles(start),
                 "to_mi": _miles(end),
-                "path": [[round(points[i][0], 5), round(points[i][1], 5)] for i in keep],
+                "path": [[round(lon, 5), round(lat, 5)] for lon, lat in points],
             }
         )
     return out
@@ -186,6 +193,7 @@ def prepare_trip(req: PlanRequest, router: Router) -> Trip:
         checkpoints=[sample_checkpoints(route, interval_m) for route in routes],
         cells=cells,
         step_deg=step,
+        display=[simplify_indices(route.points, DISPLAY_TOLERANCE_DEG) for route in routes],
     )
     cache.set(f"{TRIP_CACHE_PREFIX}:{trip.id}", trip, timeout=TRIP_TTL_S)
     return trip
@@ -228,7 +236,7 @@ def assess_trip(trip: Trip, forecasts: Forecasts) -> dict:
 
     routes_json = []
     candidates = []
-    for route_id, route, checkpoints in zip(ROUTE_IDS, trip.routes, trip.checkpoints):
+    for route_id, route, checkpoints, keep in zip(ROUTE_IDS, trip.routes, trip.checkpoints, trip.display):
         cp_json, levels, segments = [], [], []
         for cp in checkpoints:
             eta = departure_epoch + cp.elapsed_s
@@ -258,8 +266,8 @@ def assess_trip(trip: Trip, forecasts: Forecasts) -> dict:
                     },
                 },
                 "checkpoints": cp_json,
-                "segments": _colored_segments(route, checkpoints, levels),
-                "path": _display_path(route),
+                "segments": _colored_segments(route, keep, checkpoints, levels),
+                "path": _display_path(route, keep),
             }
         )
 
